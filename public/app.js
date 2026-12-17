@@ -781,7 +781,7 @@
     const p = getPlayerInfo();
     const payload = `duel_${game.score}_${game.mode}_${encodeURIComponent(p.name.slice(0, 16))}`;
     const appLink = botUsername
-      ? `https://t.me/${botUsername}?startapp=${payload}`
+      ? `https://t.me/${botUsername}/play?startapp=${payload}`
       : `${window.location.origin}/?startapp=${payload}`;
 
     const text =
