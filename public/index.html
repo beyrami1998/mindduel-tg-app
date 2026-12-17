@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>MindDuel ⚡ دوئل ذهن</title>
+  <link rel="icon"
+    href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚡</text></svg>" />
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-badge">⚡</span>
+        <div>
+          <h1 id="app-title">MindDuel</h1>
+          <span id="player-tag" class="player-tag">Guest Player</span>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="lang-toggle" class="pill-btn" title="Switch Language">FA</button>
+        <button id="shop-open-btn" class="stars-pill">
+          <span>⭐</span>
+          <span id="stars-balance-label">Shop</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Duel Challenge Banner (shown when opened via ?startapp=duel_...) -->
+    <div id="duel-banner" class="duel-banner hidden">
+      <div class="duel-banner-icon">⚔️</div>
+      <div class="duel-banner-text">
+        <strong id="duel-challenger-text">چالش دوئل فعال شد!</strong>
+        <span id="duel-target-text">رکورد حریف را بزن و جایزه‌اش را بگیر</span>
+      </div>
+    </div>
+
+    <!-- Weekly Prize Pool Banner -->
+    <section class="prize-pool-card">
+      <div class="prize-pool-left">
+        <span class="prize-pill" data-i18n="prizeTag">🏆 WEEKLY PRIZE POOL</span>
+        <p class="prize-desc" data-i18n="prizeDesc">10% of every Stars pack grows the pool + returns to you as Cashback!</p>
+      </div>
+      <div class="prize-pool-amount">
+        <strong id="prize-pool-value">120</strong>
+        <span>⭐</span>
+      </div>
+    </section>
+
+    <!-- Stats Strip -->
+    <section class="stats-strip">
+      <div class="stat-card">
+        <span class="stat-label" data-i18n="bestScore">Best Score</span>
+        <strong id="stat-best" class="stat-value">0</strong>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label" data-i18n="duelWins">Duel Wins</span>
+        <strong id="stat-duels" class="stat-value">⚔️ 0</strong>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label" data-i18n="cashback">Cashback</span>
+        <strong id="stat-credits" class="stat-value">🎁 0 ⭐</strong>
+      </div>
+    </section>
+
+    <!-- Main Views -->
+    <main class="main-content">
+      <!-- HOME VIEW -->
+      <section id="view-home" class="view active">
+        <div class="hero-card">
+          <div class="hero-glow"></div>
+          <h2 data-i18n="heroTitle">۳۰ ثانیه وقت داری رفیقتو شکست بدی!</h2>
+          <p data-i18n="heroSub">یک حالت بازی انتخاب کن، رکورد بزن و لینک دوئل رو بفرست تو گروه یا پی‌وی.</p>
+          <div class="booster-toggle-row">
+            <label class="booster-switch">
+              <input type="checkbox" id="use-booster-toggle" />
+              <span class="slider"></span>
+              <span id="booster-label-text" data-i18n="useBooster">Activate 2x Score Booster</span>
+              <span id="stat-boosters" class="booster-count-pill">⚡ 1</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="mode-grid">
+          <button class="mode-card" data-mode="math">
+            <div class="mode-icon math-bg">⏱️</div>
+            <div class="mode-info">
+              <h3 data-i18n="modeMathTitle">محاسبه برق‌آسا</h3>
+              <p data-i18n="modeMathDesc">جواب درست رو قبل از تموم شدن زمان بزن</p>
+            </div>
+            <span class="mode-arrow">←</span>
+          </button>
+
+          <button class="mode-card" data-mode="memory">
+            <div class="mode-icon memory-bg">🧠</div>
+            <div class="mode-info">
+              <h3 data-i18n="modeMemoryTitle">حافظه تصویری</h3>
+              <p data-i18n="modeMemoryDesc">الگوی روشن‌شده رو به خاطر بسپار و تکرار کن</p>
+            </div>
+            <span class="mode-arrow">←</span>
+          </button>
+
+          <button class="mode-card" data-mode="color">
+            <div class="mode-icon color-bg">🎨</div>
+            <div class="mode-info">
+              <h3 data-i18n="modeColorTitle">تله رنگ</h3>
+              <p data-i18n="modeColorDesc">رنگِ نوشته رو بزن، نه خودِ کلمه رو!</p>
+            </div>
+            <span class="mode-arrow">←</span>
+          </button>
+        </div>
+
+        <!-- Leaderboard Preview -->
+        <div class="leaderboard-card">
+          <div class="card-header">
+            <h3 data-i18n="leaderboardTitle">🏆 برترین‌های این هفته</h3>
+            <button id="refresh-lb-btn" class="text-btn" data-i18n="refresh">بروزرسانی</button>
+          </div>
+          <ul id="leaderboard-list" class="lb-list">
+            <li class="lb-empty">در حال بارگذاری...</li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- GAME VIEW -->
+      <section id="view-game" class="view">
+        <div class="game-hud">
+          <div class="hud-pill">
+            <span data-i18n="score">امتیاز</span>
+            <strong id="hud-score">0</strong>
+          </div>
+          <div class="hud-pill combo-pill">
+            <span data-i18n="combo">کمبو</span>
+            <strong id="hud-combo">x1</strong>
+          </div>
+          <div class="hud-pill">
+            <span data-i18n="lives">جان</span>
+            <strong id="hud-lives">❤️❤️❤️</strong>
+          </div>
+        </div>
+
+        <div class="timer-track">
+          <div id="timer-bar" class="timer-bar"></div>
+        </div>
+
+        <div id="game-stage" class="game-stage">
+          <!-- Dynamic game content injected by app.js -->
+        </div>
+
+        <button id="quit-game-btn" class="ghost-btn" data-i18n="quit">خروج از بازی</button>
+      </section>
+
+      <!-- RESULT VIEW -->
+      <section id="view-result" class="view">
+        <div class="result-card">
+          <div id="result-badge" class="result-badge">🏆</div>
+          <h2 id="result-title">Round Over</h2>
+          <div class="result-score-box">
+            <span data-i18n="finalScore">امتیاز نهایی</span>
+            <strong id="result-score">0</strong>
+          </div>
+          <p id="result-duel-verdict" class="result-verdict hidden"></p>
+
+          <div class="result-actions">
+            <button id="revive-stars-btn" class="stars-cta-btn">
+              <span>⭐</span>
+              <span data-i18n="saveStreakBtn">ادامه با امتیاز فعلی (۱۰ Stars)</span>
+            </button>
+
+            <button id="challenge-friend-btn" class="primary-btn">
+              <span>⚔️</span>
+              <span data-i18n="challengeFriend">چالش رفیق (ارسال در تلگرام)</span>
+            </button>
+
+            <div class="secondary-row">
+              <button id="play-again-btn" class="secondary-btn" data-i18n="playAgain">بازی مجدد</button>
+              <button id="back-home-btn" class="secondary-btn" data-i18n="home">منوی اصلی</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- STARS SHOP MODAL -->
+    <div id="shop-modal" class="modal hidden">
+      <div class="modal-backdrop"></div>
+      <div class="modal-sheet">
+        <div class="modal-header">
+          <h3>⭐ <span data-i18n="shopTitle">فروشگاه Telegram Stars</span></h3>
+          <button id="shop-close-btn" class="close-btn">✕</button>
+        </div>
+        <p class="modal-sub" data-i18n="shopSub">Instant in-app checkout + 10% automatic Stars Cashback</p>
+
+        <div class="reward-wallet-box">
+          <div class="reward-wallet-top">
+            <span data-i18n="rewardWallet">🎁 Your 10% Cashback Wallet:</span>
+            <strong id="modal-credits-value">0 ⭐</strong>
+          </div>
+          <div class="reward-redeem-row">
+            <button id="redeem-revive-btn" class="redeem-btn" data-i18n="redeemRevive">2 ⭐ → +1 Revive</button>
+            <button id="redeem-booster-btn" class="redeem-btn" data-i18n="redeemBooster">3 ⭐ → +1 Booster</button>
+          </div>
+        </div>
+
+        <div class="shop-items">
+          <div class="shop-item">
+            <div class="shop-item-info">
+              <strong data-i18n="packReviveTitle">❤️ بسته نجات امتیاز (۳ عدد)</strong>
+              <span data-i18n="packReviveDesc">وقتی می‌بازی امتیازت رو نگه دار و ادامه بده</span>
+            </div>
+            <button class="buy-btn" data-sku="revive_pack" data-stars="10">10 ⭐</button>
+          </div>
+
+          <div class="shop-item">
+            <div class="shop-item-info">
+              <strong data-i18n="packBoosterTitle">⚡ پکیج ۵ بوستر ۲x امتیاز</strong>
+              <span data-i18n="packBoosterDesc">امتیازت تو هر راند دو برابر حساب میشه</span>
+            </div>
+            <button class="buy-btn" data-sku="booster_5" data-stars="25">25 ⭐</button>
+          </div>
+
+          <div class="shop-item featured-item">
+            <div class="shop-item-info">
+              <strong data-i18n="packVipTitle">👑 تاج VIP + قاب طلایی</strong>
+              <span data-i18n="packVipDesc">نشان طلایی کنار اسمت در جدول + ۲ بوستر هدیه</span>
+            </div>
+            <button class="buy-btn" data-sku="vip_crown" data-stars="50">50 ⭐</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast -->
+    <div id="toast" class="toast hidden"></div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+
+</html>

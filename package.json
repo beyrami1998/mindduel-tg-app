@@ -1,0 +1,12 @@
+{
+  "name": "mindduel-telegram-stars",
+  "version": "1.0.0",
+  "description": "Viral bilingual Telegram Mini App with Telegram Stars (XTR) payments",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
