@@ -41,6 +41,13 @@ const CATALOG = {
     title_en: "VIP Crown + 2 Free Boosters",
     desc_fa: "نشان طلایی در جدول + ۱۰٪ برگشت پاداش",
     desc_en: "Golden crown on leaderboard + 10% Stars cashback"
+  },
+  energy_refill: {
+    stars: 10,
+    title_fa: "شارژ کامل ۵ انرژی بازی",
+    title_en: "Full Energy Refill (5 Rounds)",
+    desc_fa: "۵ دست بازی فوری + ۱۰٪ برگشت پاداش",
+    desc_en: "5 instant rounds + 10% Stars cashback"
   }
 };
 
@@ -96,8 +103,13 @@ function writeStore(data) {
   fs.writeFileSync(STORE_PATH, JSON.stringify(data, null, 2), "utf8");
 }
 
+function todayStr() {
+  return new Date().toISOString().slice(0, 10);
+}
+
 function getOrCreateProfile(store, userId, name = "Player") {
   const id = String(userId || "guest_local");
+  const today = todayStr();
   if (!store.profiles[id]) {
     store.profiles[id] = {
       userId: id,
@@ -109,10 +121,19 @@ function getOrCreateProfile(store, userId, name = "Player") {
       revives: 0,
       vip: false,
       starsSpent: 0,
-      rewardCredits: 0
+      rewardCredits: 0,
+      energy: 5,
+      energyDate: today,
+      referrals: []
     };
   }
-  return store.profiles[id];
+  const p = store.profiles[id];
+  if (p.energyDate !== today) {
+    p.energy = Math.max(p.energy || 0, 5);
+    p.energyDate = today;
+  }
+  if (!Array.isArray(p.referrals)) p.referrals = [];
+  return p;
 }
 
 function applyPurchaseRewards(store, userId, sku, starsAmount) {
@@ -122,6 +143,8 @@ function applyPurchaseRewards(store, userId, sku, starsAmount) {
   else if (sku === "vip_crown") {
     profile.vip = true;
     profile.boosters += 2;
+  } else if (sku === "energy_refill") {
+    profile.energy = Math.max(profile.energy || 0, 5);
   }
 
   // 10% automatic cashback to user's Reward Wallet + 10% added to Weekly Prize Pool
@@ -181,10 +204,35 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && urlPath === "/api/profile") {
     const userId = parsedUrl.searchParams.get("userId") || "guest_local";
     const name = parsedUrl.searchParams.get("name") || "Player";
+    const refBy = parsedUrl.searchParams.get("refBy") || "";
     const store = readStore();
     const profile = getOrCreateProfile(store, userId, name);
+    if (refBy && refBy !== userId) {
+      const refProfile = getOrCreateProfile(store, refBy);
+      if (!refProfile.referrals.includes(userId)) {
+        refProfile.referrals.push(userId);
+        refProfile.energy = (refProfile.energy || 0) + 3;
+      }
+    }
     writeStore(store);
     return sendJson(res, 200, { profile, prizePoolStars: store.prizePoolStars });
+  }
+
+  if (req.method === "POST" && urlPath === "/api/consume-energy") {
+    try {
+      const body = await readBody(req);
+      const userId = String(body.userId || "guest_local");
+      const store = readStore();
+      const profile = getOrCreateProfile(store, userId);
+      if ((profile.energy || 0) <= 0) {
+        return sendJson(res, 403, { error: "Out of energy", energy: 0 });
+      }
+      profile.energy -= 1;
+      writeStore(store);
+      return sendJson(res, 200, { ok: true, energy: profile.energy });
+    } catch {
+      return sendJson(res, 400, { error: "Invalid JSON" });
+    }
   }
 
   if (req.method === "GET" && urlPath === "/api/leaderboard") {

@@ -23,6 +23,7 @@
         </div>
       </div>
       <div class="topbar-actions">
+        <span id="energy-pill" class="pill-btn" title="Daily Energy">🔋 5</span>
         <button id="lang-toggle" class="pill-btn" title="Switch Language">FA</button>
         <button id="shop-open-btn" class="stars-pill">
           <span>⭐</span>
@@ -231,6 +232,28 @@
             </div>
             <button class="buy-btn" data-sku="vip_crown" data-stars="50">50 ⭐</button>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- OUT OF ENERGY MODAL -->
+    <div id="energy-modal" class="modal hidden">
+      <div class="modal-backdrop"></div>
+      <div class="modal-sheet">
+        <div class="modal-header">
+          <h3>🔋 <span data-i18n="outOfEnergyTitle">Out of Daily Energy!</span></h3>
+          <button id="energy-close-btn" class="close-btn">✕</button>
+        </div>
+        <p class="modal-sub" data-i18n="outOfEnergyDesc">You used all 5 free rounds today. Invite a friend for +3 free rounds or refill instantly with Stars!</p>
+        <div class="result-actions">
+          <button id="invite-energy-btn" class="primary-btn">
+            <span>🎁</span>
+            <span data-i18n="inviteEnergyBtn">Invite a Friend (+3 Free Rounds)</span>
+          </button>
+          <button id="buy-energy-btn" class="stars-cta-btn">
+            <span>⭐</span>
+            <span data-i18n="buyEnergyBtn">Refill 5 Rounds (10 Stars)</span>
+          </button>
         </div>
       </div>
     </div>

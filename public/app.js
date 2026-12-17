@@ -16,6 +16,10 @@
       redeemBooster: "۳ ⭐ ← ۱ بوستر ۲x",
       redeemOk: "✅ پاداش با موفقیت فعال شد!",
       redeemErr: "موجودی پاداش کافی نیست! با خرید یا برد دوئل پاداش بگیر.",
+      outOfEnergyTitle: "انرژی روزانه تموم شد!",
+      outOfEnergyDesc: "هر ۵ دست رایگان امروز رو بازی کردی! یک رفیق دعوت کن (+۳ دست رایگان) یا با ۱۰ ستاره فوراً شارژ کن.",
+      inviteEnergyBtn: "🎁 دعوت رفیق (+۳ دست رایگان)",
+      buyEnergyBtn: "⭐ شارژ ۵ دست فوری (۱۰ Stars)",
       heroTitle: "۳۰ ثانیه وقت داری رفیقتو شکست بدی!",
       heroSub: "یک حالت بازی انتخاب کن، رکورد بزن و لینک دوئل رو بفرست تو گروه یا پی‌وی.",
       useBooster: "فعال‌سازی بوستر ۲x امتیاز",
@@ -76,6 +80,10 @@
       redeemBooster: "3 ⭐ → +1 Booster",
       redeemOk: "✅ Reward redeemed!",
       redeemErr: "Not enough Cashback ⭐ yet. Win duels or buy a pack!",
+      outOfEnergyTitle: "Out of Daily Energy!",
+      outOfEnergyDesc: "You used all 5 free rounds today. Invite a friend for +3 free rounds or refill instantly with Stars!",
+      inviteEnergyBtn: "🎁 Invite a Friend (+3 Free Rounds)",
+      buyEnergyBtn: "⭐ Refill 5 Rounds (10 Stars)",
       heroTitle: "Beat your friend in 30 seconds!",
       heroSub: "Pick a mode, set a high score, and drop the duel link in any chat.",
       useBooster: "Activate 2x Score Booster",
@@ -143,7 +151,8 @@
     revives: 0,
     vip: false,
     rewardCredits: 0,
-    prizePoolStars: 120
+    prizePoolStars: 120,
+    energy: 5
   };
 
   let state = loadState();
@@ -228,6 +237,7 @@
     document.getElementById("stat-boosters").textContent = `⚡ ${state.boosters}`;
     document.getElementById("prize-pool-value").textContent = state.prizePoolStars || 120;
     document.getElementById("modal-credits-value").textContent = `${state.rewardCredits || 0} ⭐`;
+    document.getElementById("energy-pill").textContent = `🔋 ${state.energy ?? 5}`;
   }
 
   function showView(name) {
@@ -257,12 +267,16 @@
     }
   }
 
+  let refByParam = "";
+
   function parseDuelParam() {
     const startParam =
       (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) ||
       new URLSearchParams(window.location.search).get("startapp") ||
       "";
-    if (startParam.startsWith("duel_")) {
+    if (startParam.startsWith("ref_")) {
+      refByParam = startParam.slice(4);
+    } else if (startParam.startsWith("duel_")) {
       const parts = startParam.split("_");
       const score = parseInt(parts[1], 10) || 0;
       const mode = parts[2] || "math";
@@ -282,9 +296,23 @@
   }
 
   // --- GAME ENGINE ---
-  function startGame(mode, keepScore = false) {
+  async function startGame(mode, keepScore = false) {
     const useBoosterEl = document.getElementById("use-booster-toggle");
     if (!keepScore) {
+      if ((state.energy ?? 5) <= 0) {
+        document.getElementById("energy-modal").classList.remove("hidden");
+        return;
+      }
+      state.energy = Math.max(0, (state.energy ?? 5) - 1);
+      saveState();
+      renderStats();
+      const p = getPlayerInfo();
+      fetch("/api/consume-energy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: p.id })
+      }).catch(() => {});
+
       game.mode = mode;
       game.score = 0;
       game.combo = 1;
@@ -594,8 +622,9 @@
   async function syncProfile() {
     const p = getPlayerInfo();
     try {
+      const refQuery = refByParam ? `&refBy=${encodeURIComponent(refByParam)}` : "";
       const res = await fetch(
-        `/api/profile?userId=${encodeURIComponent(p.id)}&name=${encodeURIComponent(p.name)}`
+        `/api/profile?userId=${encodeURIComponent(p.id)}&name=${encodeURIComponent(p.name)}${refQuery}`
       );
       if (res.ok) {
         const data = await res.json();
@@ -606,6 +635,7 @@
           state.revives = data.profile.revives ?? state.revives;
           state.vip = Boolean(data.profile.vip);
           state.rewardCredits = data.profile.rewardCredits || 0;
+          state.energy = data.profile.energy ?? state.energy;
         }
         if (typeof data.prizePoolStars === "number") {
           state.prizePoolStars = data.prizePoolStars;
@@ -769,6 +799,8 @@
     else if (sku === "vip_crown") {
       state.vip = true;
       state.boosters += 2;
+    } else if (sku === "energy_refill") {
+      state.energy = Math.max(state.energy || 0, 5);
     }
     const cashback = Math.max(1, Math.round(stars * 0.1));
     state.rewardCredits = (state.rewardCredits || 0) + cashback;
@@ -858,6 +890,34 @@
 
   document.getElementById("redeem-revive-btn").addEventListener("click", () => redeemReward("revive"));
   document.getElementById("redeem-booster-btn").addEventListener("click", () => redeemReward("booster"));
+
+  const energyModal = document.getElementById("energy-modal");
+  document.getElementById("energy-close-btn").addEventListener("click", () => energyModal.classList.add("hidden"));
+  energyModal.querySelector(".modal-backdrop").addEventListener("click", () => energyModal.classList.add("hidden"));
+
+  document.getElementById("invite-energy-btn").addEventListener("click", () => {
+    const p = getPlayerInfo();
+    const refLink = botUsername
+      ? `https://t.me/${botUsername}/play?startapp=ref_${encodeURIComponent(p.id)}`
+      : `${window.location.origin}/?startapp=ref_${encodeURIComponent(p.id)}`;
+    const text =
+      state.lang === "fa"
+        ? "⚡ بیا توی دوئل ذهن با هم رقابت کنیم و جایزه Stars ببریم!"
+        : "⚡ Challenge me in MindDuel & win the Weekly Stars Prize Pool!";
+    const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(refLink)}&text=${encodeURIComponent(text)}`;
+    if (tg && typeof tg.openTelegramLink === "function") tg.openTelegramLink(shareUrl);
+    else window.open(shareUrl, "_blank");
+    energyModal.classList.add("hidden");
+  });
+
+  document.getElementById("buy-energy-btn").addEventListener("click", () => {
+    buyStarsItem("energy_refill", 10, () => {
+      state.energy = 5;
+      saveState();
+      renderStats();
+      energyModal.classList.add("hidden");
+    });
+  });
 
   // Init
   if (tg) {
