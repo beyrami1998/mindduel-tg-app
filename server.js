@@ -9,9 +9,17 @@ const BOT_TOKEN = (process.env.BOT_TOKEN || "").trim();
 const BOT_USERNAME = (process.env.BOT_USERNAME || "").trim();
 const WEBAPP_URL = (process.env.WEBAPP_URL || `http://localhost:${PORT}`).trim();
 
+const {
+  createStoreManager,
+  getOrCreateProfile,
+  applyPurchaseRewards,
+  buildAdminSummary
+} = require("./lib/store");
+
 const PUBLIC_DIR = path.join(__dirname, "public");
 const DATA_DIR = path.join(__dirname, "data");
 const STORE_PATH = path.join(DATA_DIR, "store.json");
+const storeMgr = createStoreManager(STORE_PATH);
 
 const CATALOG = {
   revive_single: {
@@ -74,88 +82,6 @@ function loadEnv(filePath) {
   }
 }
 
-function readStore() {
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-  if (!fs.existsSync(STORE_PATH)) {
-    const seed = {
-      prizePoolStars: 120,
-      scores: {
-        seed_1: { userId: "seed_1", name: "Amir ⚡", score: 1450, mode: "math", vip: true, duelWins: 4 },
-        seed_2: { userId: "seed_2", name: "Sara ✨", score: 1100, mode: "color", vip: false, duelWins: 2 },
-        seed_3: { userId: "seed_3", name: "Alex", score: 850, mode: "memory", vip: false, duelWins: 1 }
-      },
-      profiles: {},
-      payments: []
-    };
-    fs.writeFileSync(STORE_PATH, JSON.stringify(seed, null, 2), "utf8");
-    return seed;
-  }
-  const data = JSON.parse(fs.readFileSync(STORE_PATH, "utf8"));
-  if (typeof data.prizePoolStars !== "number") data.prizePoolStars = 120;
-  if (!data.profiles) data.profiles = {};
-  if (!data.scores) data.scores = {};
-  if (!data.payments) data.payments = [];
-  return data;
-}
-
-function writeStore(data) {
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(STORE_PATH, JSON.stringify(data, null, 2), "utf8");
-}
-
-function todayStr() {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function getOrCreateProfile(store, userId, name = "Player") {
-  const id = String(userId || "guest_local");
-  const today = todayStr();
-  if (!store.profiles[id]) {
-    store.profiles[id] = {
-      userId: id,
-      name,
-      bestScore: 0,
-      streak: 0,
-      duelWins: 0,
-      boosters: 1,
-      revives: 0,
-      vip: false,
-      starsSpent: 0,
-      rewardCredits: 0,
-      energy: 5,
-      energyDate: today,
-      referrals: []
-    };
-  }
-  const p = store.profiles[id];
-  if (p.energyDate !== today) {
-    p.energy = Math.max(p.energy || 0, 5);
-    p.energyDate = today;
-  }
-  if (!Array.isArray(p.referrals)) p.referrals = [];
-  return p;
-}
-
-function applyPurchaseRewards(store, userId, sku, starsAmount) {
-  const profile = getOrCreateProfile(store, userId);
-  if (sku === "revive_pack") profile.revives += 3;
-  else if (sku === "booster_5") profile.boosters += 5;
-  else if (sku === "vip_crown") {
-    profile.vip = true;
-    profile.boosters += 2;
-  } else if (sku === "energy_refill") {
-    profile.energy = Math.max(profile.energy || 0, 5);
-  }
-
-  // 10% automatic cashback to user's Reward Wallet + 10% added to Weekly Prize Pool
-  const cashback = Math.max(1, Math.round(starsAmount * 0.1));
-  profile.starsSpent += starsAmount;
-  profile.rewardCredits += cashback;
-  store.prizePoolStars += cashback;
-
-  return { profile, cashback, prizePoolStars: store.prizePoolStars };
-}
-
 function sendJson(res, status, payload) {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
   res.end(JSON.stringify(payload));
@@ -193,20 +119,32 @@ const server = http.createServer(async (req, res) => {
   const urlPath = parsedUrl.pathname;
 
   if (req.method === "GET" && urlPath === "/api/config") {
-    const store = readStore();
+    const store = await storeMgr.read();
     return sendJson(res, 200, {
       botUsername: BOT_USERNAME,
       starsEnabled: Boolean(BOT_TOKEN),
-      prizePoolStars: store.prizePoolStars
+      prizePoolStars: store.prizePoolStars,
+      storageMode: storeMgr.storageMode()
     });
+  }
+
+  if (req.method === "GET" && urlPath === "/api/admin/stats") {
+    const adminSecret = (process.env.ADMIN_SECRET || "").trim();
+    const provided = (req.headers["x-admin-secret"] || parsedUrl.searchParams.get("secret") || "").toString().trim();
+    if (!adminSecret || provided !== adminSecret) {
+      return sendJson(res, 403, { error: adminSecret ? "Invalid admin secret" : "ADMIN_SECRET env var is not configured" });
+    }
+    const store = await storeMgr.read();
+    return sendJson(res, 200, buildAdminSummary(store, storeMgr.storageMode()));
   }
 
   if (req.method === "GET" && urlPath === "/api/profile") {
     const userId = parsedUrl.searchParams.get("userId") || "guest_local";
     const name = parsedUrl.searchParams.get("name") || "Player";
+    const username = parsedUrl.searchParams.get("username") || "";
     const refBy = parsedUrl.searchParams.get("refBy") || "";
-    const store = readStore();
-    const profile = getOrCreateProfile(store, userId, name);
+    const store = await storeMgr.read();
+    const profile = getOrCreateProfile(store, userId, name, username);
     if (refBy && refBy !== userId) {
       const refProfile = getOrCreateProfile(store, refBy);
       if (!refProfile.referrals.includes(userId)) {
@@ -214,7 +152,7 @@ const server = http.createServer(async (req, res) => {
         refProfile.energy = (refProfile.energy || 0) + 3;
       }
     }
-    writeStore(store);
+    await storeMgr.write(store);
     return sendJson(res, 200, { profile, prizePoolStars: store.prizePoolStars });
   }
 
@@ -222,13 +160,13 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readBody(req);
       const userId = String(body.userId || "guest_local");
-      const store = readStore();
+      const store = await storeMgr.read();
       const profile = getOrCreateProfile(store, userId);
       if ((profile.energy || 0) <= 0) {
         return sendJson(res, 403, { error: "Out of energy", energy: 0 });
       }
       profile.energy -= 1;
-      writeStore(store);
+      await storeMgr.write(store);
       return sendJson(res, 200, { ok: true, energy: profile.energy });
     } catch {
       return sendJson(res, 400, { error: "Invalid JSON" });
@@ -236,7 +174,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && urlPath === "/api/leaderboard") {
-    const store = readStore();
+    const store = await storeMgr.read();
     const items = Object.values(store.scores)
       .sort((a, b) => b.score - a.score)
       .slice(0, 10);
@@ -249,14 +187,16 @@ const server = http.createServer(async (req, res) => {
       const userId = String(body.userId || "guest_local");
       const score = Number(body.score || 0);
       const name = String(body.name || "Player").slice(0, 32);
+      const username = String(body.username || "").slice(0, 32);
       const mode = String(body.mode || "math");
       const duelWon = Boolean(body.duelWon);
       const useBooster = Boolean(body.useBooster);
       const useRevive = Boolean(body.useRevive);
 
-      const store = readStore();
-      const profile = getOrCreateProfile(store, userId, name);
+      const store = await storeMgr.read();
+      const profile = getOrCreateProfile(store, userId, name, username);
       profile.name = name;
+      profile.gamesPlayed = (profile.gamesPlayed || 0) + 1;
 
       if (useBooster && profile.boosters > 0) profile.boosters -= 1;
       if (useRevive && profile.revives > 0) profile.revives -= 1;
@@ -290,7 +230,7 @@ const server = http.createServer(async (req, res) => {
           updatedAt: new Date().toISOString()
         };
       }
-      writeStore(store);
+      await storeMgr.write(store);
       return sendJson(res, 200, { ok: true, profile, duelBonus, prizePoolStars: store.prizePoolStars });
     } catch {
       return sendJson(res, 400, { error: "Invalid JSON" });
@@ -302,7 +242,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const userId = String(body.userId || "guest_local");
       const reward = String(body.reward || "");
-      const store = readStore();
+      const store = await storeMgr.read();
       const profile = getOrCreateProfile(store, userId);
 
       if (reward === "booster" && profile.rewardCredits >= 3) {
@@ -314,7 +254,7 @@ const server = http.createServer(async (req, res) => {
       } else {
         return sendJson(res, 400, { error: "Not enough reward credits" });
       }
-      writeStore(store);
+      await storeMgr.write(store);
       return sendJson(res, 200, { ok: true, profile });
     } catch {
       return sendJson(res, 400, { error: "Invalid JSON" });
@@ -328,9 +268,9 @@ const server = http.createServer(async (req, res) => {
       if (!item) return sendJson(res, 400, { error: "Unknown SKU" });
 
       if (!BOT_TOKEN) {
-        const store = readStore();
+        const store = await storeMgr.read();
         const result = applyPurchaseRewards(store, body.userId || "guest_local", body.sku, item.stars);
-        writeStore(store);
+        await storeMgr.write(store);
         return sendJson(res, 200, {
           demo: true,
           stars: item.stars,
@@ -409,22 +349,21 @@ async function pollTelegram() {
             } catch {
               // ignore
             }
-            const store = readStore();
+            const from = upd.message.from || {};
+            const fullName = [from.first_name, from.last_name].filter(Boolean).join(" ").trim() || "Player";
+            const store = await storeMgr.read();
             const result = applyPurchaseRewards(
               store,
-              parsedPayload.userId || String(chatId),
+              parsedPayload.userId || String(from.id || chatId),
               parsedPayload.sku || "",
-              p.total_amount
+              p.total_amount,
+              {
+                name: fullName,
+                username: from.username || "",
+                chargeId: p.telegram_payment_charge_id || ""
+              }
             );
-            store.payments.push({
-              chatId,
-              amount: p.total_amount,
-              currency: p.currency,
-              chargeId: p.telegram_payment_charge_id,
-              payload: p.invoice_payload,
-              at: new Date().toISOString()
-            });
-            writeStore(store);
+            await storeMgr.write(store);
             await tgApi("sendMessage", {
               chat_id: chatId,
               text: `⭐ Payment received! Your item is active + you earned ${result.cashback} ⭐ Cashback (10%) in your Reward Wallet!`

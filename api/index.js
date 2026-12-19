@@ -1,7 +1,11 @@
-const fs = require("fs");
-const path = require("path");
+const {
+  createStoreManager,
+  getOrCreateProfile,
+  applyPurchaseRewards,
+  buildAdminSummary
+} = require("../lib/store");
 
-const STORE_PATH = "/tmp/mindduel_store.json";
+const storeMgr = createStoreManager("/tmp/mindduel_store.json");
 
 const CATALOG = {
   revive_single: {
@@ -41,79 +45,7 @@ const CATALOG = {
   }
 };
 
-function readStore() {
-  if (!fs.existsSync(STORE_PATH)) {
-    const seed = {
-      prizePoolStars: 120,
-      scores: {
-        seed_1: { userId: "seed_1", name: "Amir ⚡", score: 1450, mode: "math", vip: true, duelWins: 4 },
-        seed_2: { userId: "seed_2", name: "Sara ✨", score: 1100, mode: "color", vip: false, duelWins: 2 },
-        seed_3: { userId: "seed_3", name: "Alex", score: 850, mode: "memory", vip: false, duelWins: 1 }
-      },
-      profiles: {},
-      payments: []
-    };
-    fs.writeFileSync(STORE_PATH, JSON.stringify(seed), "utf8");
-    return seed;
-  }
-  return JSON.parse(fs.readFileSync(STORE_PATH, "utf8"));
-}
-
-function writeStore(data) {
-  fs.writeFileSync(STORE_PATH, JSON.stringify(data), "utf8");
-}
-
-function todayStr() {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function getOrCreateProfile(store, userId, name = "Player") {
-  const id = String(userId || "guest_local");
-  const today = todayStr();
-  if (!store.profiles[id]) {
-    store.profiles[id] = {
-      userId: id,
-      name,
-      bestScore: 0,
-      streak: 0,
-      duelWins: 0,
-      boosters: 1,
-      revives: 0,
-      vip: false,
-      starsSpent: 0,
-      rewardCredits: 0,
-      energy: 5,
-      energyDate: today,
-      referrals: []
-    };
-  }
-  const p = store.profiles[id];
-  if (p.energyDate !== today) {
-    p.energy = Math.max(p.energy || 0, 5);
-    p.energyDate = today;
-  }
-  if (!Array.isArray(p.referrals)) p.referrals = [];
-  return p;
-}
-
-function applyPurchaseRewards(store, userId, sku, starsAmount) {
-  const profile = getOrCreateProfile(store, userId);
-  if (sku === "revive_pack") profile.revives += 3;
-  else if (sku === "booster_5") profile.boosters += 5;
-  else if (sku === "vip_crown") {
-    profile.vip = true;
-    profile.boosters += 2;
-  } else if (sku === "energy_refill") {
-    profile.energy = Math.max(profile.energy || 0, 5);
-  }
-  const cashback = Math.max(1, Math.round(starsAmount * 0.1));
-  profile.starsSpent += starsAmount;
-  profile.rewardCredits += cashback;
-  store.prizePoolStars += cashback;
-  return { profile, cashback, prizePoolStars: store.prizePoolStars };
-}
-
-async function tgApi(token, method, body) {
+async function tgApi(token, method, body = {}) {
   const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -122,29 +54,98 @@ async function tgApi(token, method, body) {
   return res.json();
 }
 
+async function fetchLiveStarStats(token) {
+  if (!token) return null;
+  try {
+    const res = await tgApi(token, "getStarTransactions", { offset: 0, limit: 100 });
+    if (!res.ok || !res.result) return null;
+    const txs = res.result.transactions || [];
+    const totalStars = txs.reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+    return { count: txs.length, totalStars };
+  } catch {
+    return null;
+  }
+}
+
+function formatTgUser(from) {
+  if (!from) return { userId: "", name: "Player", username: "" };
+  const fullName = [from.first_name, from.last_name].filter(Boolean).join(" ").trim() || "Player";
+  return {
+    userId: String(from.id),
+    name: fullName.slice(0, 32),
+    username: from.username || ""
+  };
+}
+
+function formatStatsMessage(summary, liveStars) {
+  const lines = [
+    "📊 *MindDuel Admin Stats*",
+    `• Storage: \`${summary.storageMode}\``,
+    `• Total Users: *${summary.totalUsers}* (Bot /start: ${summary.botStartersCount}, Played: ${summary.activePlayersCount})`,
+    `• Total Games Played: *${summary.totalGamesPlayed}*`,
+    `• DB Stars Revenue: *${summary.totalStarsRevenue} ⭐* (${summary.totalPaymentsCount} payments)`
+  ];
+  if (liveStars) {
+    lines.push(`• Telegram Live Stars: *${liveStars.totalStars} ⭐* (${liveStars.count} tx)`);
+  }
+  lines.push(`• Prize Pool: *${summary.prizePoolStars} ⭐*`);
+
+  if (summary.players.length === 0) {
+    lines.push("\n_No players recorded yet._");
+  } else {
+    lines.push("\n🏆 *Top / Recent Players:*");
+    for (const p of summary.players.slice(0, 15)) {
+      const handle = p.username ? ` (@${p.username})` : "";
+      const vip = p.vip ? " 👑" : "";
+      lines.push(`- ${p.name}${handle}${vip}: best *${p.bestScore}*, games ${p.gamesPlayed}, spent ${p.starsSpent}⭐`);
+    }
+  }
+  return lines.join("\n");
+}
+
 module.exports = async (req, res) => {
   const BOT_TOKEN = (process.env.BOT_TOKEN || "").trim();
   const BOT_USERNAME = (process.env.BOT_USERNAME || "").trim();
   const WEBAPP_URL = (process.env.WEBAPP_URL || `https://${req.headers.host}`).trim();
+  const ADMIN_SECRET = (process.env.ADMIN_SECRET || "").trim();
+  const ADMIN_USER_IDS = (process.env.ADMIN_USER_ID || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
 
   const parsedUrl = new URL(req.url || "/", `https://${req.headers.host || "localhost"}`);
   const urlPath = parsedUrl.pathname;
 
   if (req.method === "GET" && urlPath === "/api/config") {
-    const store = readStore();
+    const store = await storeMgr.read();
     return res.status(200).json({
       botUsername: BOT_USERNAME,
       starsEnabled: Boolean(BOT_TOKEN),
-      prizePoolStars: store.prizePoolStars
+      prizePoolStars: store.prizePoolStars,
+      storageMode: storeMgr.storageMode()
     });
+  }
+
+  if (req.method === "GET" && urlPath === "/api/admin/stats") {
+    const provided = (req.headers["x-admin-secret"] || parsedUrl.searchParams.get("secret") || "").toString().trim();
+    if (!ADMIN_SECRET || provided !== ADMIN_SECRET) {
+      return res.status(403).json({
+        error: ADMIN_SECRET ? "Invalid admin secret" : "ADMIN_SECRET env var is not configured"
+      });
+    }
+    const store = await storeMgr.read();
+    const summary = buildAdminSummary(store, storeMgr.storageMode());
+    const liveStars = await fetchLiveStarStats(BOT_TOKEN);
+    return res.status(200).json({ ...summary, liveTelegramStars: liveStars });
   }
 
   if (req.method === "GET" && urlPath === "/api/profile") {
     const userId = parsedUrl.searchParams.get("userId") || "guest_local";
     const name = parsedUrl.searchParams.get("name") || "Player";
+    const username = parsedUrl.searchParams.get("username") || "";
     const refBy = parsedUrl.searchParams.get("refBy") || "";
-    const store = readStore();
-    const profile = getOrCreateProfile(store, userId, name);
+    const store = await storeMgr.read();
+    const profile = getOrCreateProfile(store, userId, name, username);
     if (refBy && refBy !== userId) {
       const refProfile = getOrCreateProfile(store, refBy);
       if (!refProfile.referrals.includes(userId)) {
@@ -152,25 +153,25 @@ module.exports = async (req, res) => {
         refProfile.energy = (refProfile.energy || 0) + 3;
       }
     }
-    writeStore(store);
+    await storeMgr.write(store);
     return res.status(200).json({ profile, prizePoolStars: store.prizePoolStars });
   }
 
   if (req.method === "POST" && urlPath === "/api/consume-energy") {
     const body = req.body || {};
     const userId = String(body.userId || "guest_local");
-    const store = readStore();
+    const store = await storeMgr.read();
     const profile = getOrCreateProfile(store, userId);
     if ((profile.energy || 0) <= 0) {
       return res.status(403).json({ error: "Out of energy", energy: 0 });
     }
     profile.energy -= 1;
-    writeStore(store);
+    await storeMgr.write(store);
     return res.status(200).json({ ok: true, energy: profile.energy });
   }
 
   if (req.method === "GET" && urlPath === "/api/leaderboard") {
-    const store = readStore();
+    const store = await storeMgr.read();
     const items = Object.values(store.scores)
       .sort((a, b) => b.score - a.score)
       .slice(0, 10);
@@ -182,14 +183,16 @@ module.exports = async (req, res) => {
     const userId = String(body.userId || "guest_local");
     const score = Number(body.score || 0);
     const name = String(body.name || "Player").slice(0, 32);
+    const username = String(body.username || "").slice(0, 32);
     const mode = String(body.mode || "math");
     const duelWon = Boolean(body.duelWon);
     const useBooster = Boolean(body.useBooster);
     const useRevive = Boolean(body.useRevive);
 
-    const store = readStore();
-    const profile = getOrCreateProfile(store, userId, name);
+    const store = await storeMgr.read();
+    const profile = getOrCreateProfile(store, userId, name, username);
     profile.name = name;
+    profile.gamesPlayed = (profile.gamesPlayed || 0) + 1;
     if (useBooster && profile.boosters > 0) profile.boosters -= 1;
     if (useRevive && profile.revives > 0) profile.revives -= 1;
 
@@ -221,7 +224,7 @@ module.exports = async (req, res) => {
         updatedAt: new Date().toISOString()
       };
     }
-    writeStore(store);
+    await storeMgr.write(store);
     return res.status(200).json({ ok: true, profile, duelBonus, prizePoolStars: store.prizePoolStars });
   }
 
@@ -229,7 +232,7 @@ module.exports = async (req, res) => {
     const body = req.body || {};
     const userId = String(body.userId || "guest_local");
     const reward = String(body.reward || "");
-    const store = readStore();
+    const store = await storeMgr.read();
     const profile = getOrCreateProfile(store, userId);
 
     if (reward === "booster" && profile.rewardCredits >= 3) {
@@ -241,7 +244,7 @@ module.exports = async (req, res) => {
     } else {
       return res.status(400).json({ error: "Not enough reward credits" });
     }
-    writeStore(store);
+    await storeMgr.write(store);
     return res.status(200).json({ ok: true, profile });
   }
 
@@ -251,9 +254,9 @@ module.exports = async (req, res) => {
     if (!item) return res.status(400).json({ error: "Unknown SKU" });
 
     if (!BOT_TOKEN) {
-      const store = readStore();
+      const store = await storeMgr.read();
       const result = applyPurchaseRewards(store, body.userId || "guest_local", body.sku, item.stars);
-      writeStore(store);
+      await storeMgr.write(store);
       return res.status(200).json({
         demo: true,
         stars: item.stars,
@@ -279,7 +282,6 @@ module.exports = async (req, res) => {
     return res.status(200).json({ invoiceUrl: tgRes.result });
   }
 
-  // Telegram Webhook endpoint for Vercel
   if (req.method === "POST" && urlPath === "/api/webhook") {
     if (!BOT_TOKEN) return res.status(200).json({ ok: true });
     const upd = req.body || {};
@@ -293,6 +295,9 @@ module.exports = async (req, res) => {
 
     if (upd.message) {
       const chatId = upd.message.chat.id;
+      const tgUser = formatTgUser(upd.message.from);
+      const text = upd.message.text || "";
+
       if (upd.message.successful_payment) {
         const p = upd.message.successful_payment;
         let parsedPayload = {};
@@ -301,19 +306,45 @@ module.exports = async (req, res) => {
         } catch {
           // ignore
         }
-        const store = readStore();
+        const store = await storeMgr.read();
         const result = applyPurchaseRewards(
           store,
-          parsedPayload.userId || String(chatId),
+          parsedPayload.userId || tgUser.userId || String(chatId),
           parsedPayload.sku || "",
-          p.total_amount
+          p.total_amount,
+          {
+            name: tgUser.name,
+            username: tgUser.username,
+            chargeId: p.telegram_payment_charge_id || ""
+          }
         );
-        writeStore(store);
+        await storeMgr.write(store);
         await tgApi(BOT_TOKEN, "sendMessage", {
           chat_id: chatId,
           text: `⭐ Payment received! Your item is active + you earned ${result.cashback} ⭐ Cashback (10%) in your Reward Wallet!`
         });
-      } else if (upd.message.text && upd.message.text.startsWith("/start")) {
+      } else if (text.startsWith("/stats")) {
+        if (ADMIN_USER_IDS.length === 0) {
+          await tgApi(BOT_TOKEN, "sendMessage", {
+            chat_id: chatId,
+            text: `Your Telegram User ID is: ${tgUser.userId}\nAdd ADMIN_USER_ID=${tgUser.userId} in Vercel Environment Variables to enable /stats.`
+          });
+        } else if (ADMIN_USER_IDS.includes(tgUser.userId)) {
+          const store = await storeMgr.read();
+          const summary = buildAdminSummary(store, storeMgr.storageMode());
+          const liveStars = await fetchLiveStarStats(BOT_TOKEN);
+          await tgApi(BOT_TOKEN, "sendMessage", {
+            chat_id: chatId,
+            text: formatStatsMessage(summary, liveStars),
+            parse_mode: "Markdown"
+          });
+        }
+      } else if (text.startsWith("/start")) {
+        const store = await storeMgr.read();
+        const profile = getOrCreateProfile(store, tgUser.userId || String(chatId), tgUser.name, tgUser.username);
+        profile.startedBot = true;
+        await storeMgr.write(store);
+
         await tgApi(BOT_TOKEN, "sendMessage", {
           chat_id: chatId,
           text: "⚡ Welcome to **MindDuel**!\nBeat friends in 30s, climb the Weekly Prize Pool, and earn **10% Stars Cashback** on every pack!",
